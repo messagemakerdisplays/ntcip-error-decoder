@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>NTCIP Short Error Status Decoder</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { --bg:#0b1020; --fg:#e8eefc; --muted:#9bb0d3; --card:#121a33; --chip:#1d2957; --accent:#4aa3ff; --bad:#ff6b6b; --ok:#3bd671; }
+    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--fg);font-family:ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial}
+    .wrap{max-width:960px;margin:auto;padding:24px}
+    h1{font-size:1.6rem;margin:0 0 6px}
+    p{color:var(--muted);margin:0 0 16px}
+    .card{background:var(--card);border:1px solid #223059;border-radius:14px;padding:18px;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+    .row{display:flex;gap:14px;flex-wrap:wrap;align-items:end}
+    label{display:block;font-size:.9rem;color:var(--muted);margin:0 0 6px}
+    input[type="number"], input[type="text"]{width:260px;max-width:100%;padding:12px 14px;border:1px solid #223059;border-radius:10px;background:#0f1733;color:var(--fg);outline:none}
+    input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(74,163,255,.25)}
+    .btn{padding:12px 14px;border:1px solid #2b3d6e;background:#16305e;color:#d9e7ff;border-radius:10px;cursor:pointer}
+    .btn:hover{filter:brightness(1.15)}
+    .btn.copy{background:#163f2d;border-color:#1f5f41}
+    .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}
+    .bit{border:1px solid #2b3d6e;border-radius:12px;padding:12px;background:#0f1733}
+    .bit h3{margin:0 0 6px;font-size:.95rem}
+    .bit small{color:var(--muted)}
+    .bit.active{border-color:var(--accent);background:#0e244b}
+    .pillz{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+    .pill{background:var(--chip);border:1px solid #2b3d6e;padding:8px 10px;border-radius:999px;font-size:.92rem}
+    .pill.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px rgba(74,163,255,.2)}
+    .mono{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace}
+    .warn{color:#ffb86b}
+    .foot{margin-top:16px;color:var(--muted);font-size:.9rem}
+    .inline{display:inline-flex;gap:8px;align-items:center}
+    .badge{padding:2px 8px;border-radius:999px;background:#10224a;border:1px solid #25407e}
+    @media (max-width:640px){ .grid{grid-template-columns:repeat(2,1fr)} .row{flex-direction:column;align-items:stretch} }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>NTCIP Short Error Status Decoder</h1>
+    <p>Enter the <b>decimal</b> value reported by the sign. The tool shows which error bits (0–10) are set. Example: <span class="mono">32</span> ⇒ Photocell error (bit&nbsp;6).</p>
+
+    <div class="card">
+      <div class="row">
+        <div>
+          <label for="dec">Decimal value</label>
+          <input id="dec" type="number" min="0" step="1" placeholder="e.g. 32" />
+        </div>
+        <div>
+          <label for="hex">Hex / Binary (optional)</label>
+          <input id="hex" type="text" placeholder="0x20 or 0b100000 (auto-filled)" />
+        </div>
+        <div class="inline" style="margin-bottom:6px">
+          <button id="decode" class="btn">Decode</button>
+          <button id="copy" class="btn copy" title="Copy a plain-text summary">Copy report</button>
+          <span id="range" class="badge">Valid: 0–2047 (bits 0–10)</span>
+        </div>
+      </div>
+
+      <div style="margin-top:12px">
+        <div>Active errors:</div>
+        <div id="chips" class="pillz"></div>
+        <div class="foot">
+          Bit layout: <span id="binout" class="mono badge"></span>
+          <span id="note" class="warn" style="margin-left:8px"></span>
+        </div>
+      </div>
+
+      <div class="grid" id="bitgrid" aria-live="polite"></div>
+    </div>
+
+    <p class="foot">Definition: If a bit = 1, that error is present; if 0, it’s not present.</p>
+  </div>
+
+  <script>
+    // Bit definitions (0–10) per your table
+    const BIT_MAP = [
+      {bit:0,  label:"Other error"},
+      {bit:1,  label:"Communications error"},
+      {bit:2,  label:"Power error"},
+      {bit:3,  label:"Attached device error"},
+      {bit:4,  label:"Lamp error"},
+      {bit:5,  label:"Pixel error"},
+      {bit:6,  label:"Photocell error"},
+      {bit:7,  label:"Message error"},
+      {bit:8,  label:"Controller error"},
+      {bit:9,  label:"Temperature warning"},
+      {bit:10, label:"Fan error"}
+    ];
+    const MAX_BIT = 10;                // highest defined bit
+    const MAX_VAL = (1 << (MAX_BIT+1)) - 1; // 2^(10+1)-1 = 2047
+
+    // DOM
+    const decEl  = document.getElementById('dec');
+    const hexEl  = document.getElementById('hex');
+    const chips  = document.getElementById('chips');
+    const grid   = document.getElementById('bitgrid');
+    const binout = document.getElementById('binout');
+    const noteEl = document.getElementById('note');
+    const decodeBtn = document.getElementById('decode');
+    const copyBtn   = document.getElementById('copy');
+
+    // Build static bit cards
+    function buildGrid(){
+      grid.innerHTML = '';
+      for(const item of BIT_MAP){
+        const card = document.createElement('div');
+        card.className = 'bit';
+        card.id = `bit-${item.bit}`;
+        card.innerHTML = `
+          <h3>Bit ${item.bit}</h3>
+          <div>${item.label}</div>
+          <small class="mono" id="state-${item.bit}">0</small>
+        `;
+        grid.appendChild(card);
+      }
+    }
+
+    // Decode function
+    function decode(value){
+      chips.innerHTML = '';
+      noteEl.textContent = '';
+      // normalize & validate
+      if (!Number.isInteger(value) || value < 0){
+        noteEl.textContent = 'Enter a non-negative integer.';
+        return;
+      }
+      if (value > MAX_VAL){
+        noteEl.textContent = `Note: value exceeds defined bits (0–${MAX_BIT}); higher bits are ignored.`;
+      }
+      // Update hex/bin mirrors
+      const hex = '0x' + value.toString(16).toUpperCase();
+      const bin = value.toString(2);
+      binout.textContent = `bin ${bin}  |  hex ${hex}`;
+
+      // Update bit cards & active list
+      const actives = [];
+      for(const {bit, label} of BIT_MAP){
+        const on = ((value >> bit) & 1) === 1;
+        document.getElementById(`bit-${bit}`).classList.toggle('active', on);
+        document.getElementById(`state-${bit}`).textContent = on ? '1' : '0';
+        if (on){
+          const pill = document.createElement('span');
+          pill.className = 'pill on';
+          pill.textContent = `Bit ${bit}: ${label}`;
+          chips.appendChild(pill);
+          actives.push({bit, label});
+        }
+      }
+
+      // Empty state
+      if (actives.length === 0){
+        const pill = document.createElement('span');
+        pill.className = 'pill';
+        pill.textContent = 'No errors (all bits 0)';
+        chips.appendChild(pill);
+      }
+
+      // Keep the free-form input synced
+      hexEl.value = `${hex}  |  0b${bin}`;
+    }
+
+    // Parse helper (accepts decimal, 0x.., 0b.. in the free-form box)
+    function parseFreeForm(s){
+      s = (s || '').trim().toLowerCase();
+      if (s.startsWith('0x')) return parseInt(s, 16);
+      if (s.startsWith('0b')) return parseInt(s, 2);
+      const n = Number(s);
+      return Number.isFinite(n) ? Math.floor(n) : NaN;
+    }
+
+    // Events
+    decodeBtn.addEventListener('click', () => {
+      let v = decEl.value === '' ? NaN : Number(decEl.value);
+      if (!Number.isInteger(v)){
+        // try free-form box if decimal field is empty/invalid
+        v = parseFreeForm(hexEl.value);
+      }
+      decode(v);
+    });
+
+    decEl.addEventListener('input', () => {
+      const v = decEl.value === '' ? 0 : Number(decEl.value);
+      if (Number.isInteger(v)) decode(v);
+    });
+
+    hexEl.addEventListener('change', () => {
+      const v = parseFreeForm(hexEl.value);
+      if (Number.isInteger(v)){ decEl.value = String(v); decode(v); }
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      const v = decEl.value === '' ? 0 : Number(decEl.value);
+      const hex = '0x' + v.toString(16).toUpperCase();
+      const bin = '0b' + v.toString(2);
+      const lines = [`NTCIP Short Error Status Report`,
+                     `Value: ${v} (${hex}, ${bin})`,
+                     `Active bits:`];
+      for (const {bit,label} of BIT_MAP){
+        if (((v >> bit) & 1) === 1){ lines.push(` - Bit ${bit}: ${label}`); }
+      }
+      if (lines[lines.length-1] === 'Active bits:') lines.push(' - (none)');
+      try{
+        await navigator.clipboard.writeText(lines.join('\n'));
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => copyBtn.textContent = 'Copy report', 1200);
+      }catch(e){
+        alert('Could not copy. Select and copy manually:\n\n' + lines.join('\n'));
+      }
+    });
+
+    // Initialize with example 32 (Photocell error)
+    buildGrid();
+    decEl.value = '32';
+    decode(32);
+  </script>
+</body>
+</html>
